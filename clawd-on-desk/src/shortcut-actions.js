@@ -35,6 +35,11 @@
       defaultAccelerator: "CommandOrControl+Shift+T",
       labelKey: "shortcutLabelToggleThinking",
     }),
+    pushToTalk: Object.freeze({
+      persistent: true,
+      defaultAccelerator: "CommandOrControl+Shift+Space",
+      labelKey: "shortcutLabelPushToTalk",
+    }),
   });
 
   const SHORTCUT_ACTION_IDS = Object.freeze(Object.keys(SHORTCUT_ACTIONS));

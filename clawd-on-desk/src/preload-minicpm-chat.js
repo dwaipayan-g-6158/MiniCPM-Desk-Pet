@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld("minicpm", {
   onOpen:           (cb) => ipcRenderer.on("minicpm:cmd-open",            (_e, payload) => cb(payload || {})),
   onDismiss:        (cb) => ipcRenderer.on("minicpm:cmd-dismiss",         () => cb()),
   onReset:          (cb) => ipcRenderer.on("minicpm:cmd-reset",           () => cb()),
+  onPtt:            (cb) => ipcRenderer.on("minicpm:cmd-ptt",             () => cb()),
   onToggleThinking: (cb) => ipcRenderer.on("minicpm:cmd-toggle-thinking", () => cb()),
   onUpdateStatus:   (cb) => ipcRenderer.on("minicpm:update-status",       (_e, p) => cb(p || {})),
   onUpdateApplying: (cb) => ipcRenderer.on("minicpm:update-applying",     (_e, p) => cb(p || {})),

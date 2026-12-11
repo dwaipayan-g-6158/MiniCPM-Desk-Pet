@@ -229,6 +229,10 @@ async function showAsk(lastReply) {
     try { await window.minicpm.focusWindow(); } catch {}
   }
   setTimeout(() => inputEl && inputEl.focus(), 30);
+  if (pttPending) {
+    pttPending = false;
+    void startPtt();
+  }
 }
 
 // In continuous-chat mode the bubble follows content size: empty = small,
@@ -250,11 +254,21 @@ function autoresize(ta) {
 }
 
 // ── push-to-talk (experimental) ──
-// Hold Ctrl/⌘+Shift+Space in the ask box to record; releasing Space or a
-// modifier stops recording and the transcript is appended to the input so
-// the user can fix misheard words before pressing Enter.
+// Ctrl/⌘+Shift+Space toggles recording. It is also a global shortcut
+// (main process), which opens the bubble and starts listening from any app;
+// OS hotkeys don't report key-up, so it's press-to-start / press-to-finish
+// rather than hold-to-talk. The transcript is appended to the input so the
+// user can fix misheard words before pressing Enter.
 let pttState = null;   // null | "listening" | "transcribing"
 let pttRecorder = null;
+let pttCapTimer = null;
+let pttPending = false;  // start recording once the ask box is up
+const PTT_MAX_MS = 60_000;
+
+function clearPttCap() {
+  if (pttCapTimer) clearTimeout(pttCapTimer);
+  pttCapTimer = null;
+}
 
 function setPttState(next) {
   pttState = next;
@@ -271,11 +285,15 @@ function setPttState(next) {
 
 async function startPtt() {
   if (!ptt || pttState || phase !== "ask" || !inputEl) return;
-  pttRecorder = ptt.createRecorder();
+  const rec = ptt.createRecorder();
+  pttRecorder = rec;
   setPttState("listening");
+  pttCapTimer = setTimeout(() => { void stopPtt(); }, PTT_MAX_MS);
   try {
-    await pttRecorder.start();
+    await rec.start();
   } catch (err) {
+    if (pttRecorder !== rec) return;
+    clearPttCap();
     pttRecorder = null;
     setPttState(null);
     showPttError(t("chatPttMicError"), err);
@@ -284,6 +302,7 @@ async function startPtt() {
 
 async function stopPtt() {
   if (pttState !== "listening" || !pttRecorder) return;
+  clearPttCap();
   const rec = pttRecorder;
   pttRecorder = null;
   setPttState("transcribing");
@@ -311,18 +330,37 @@ function showPttError(prefix, err) {
   setTimeout(() => { if (!pttState && inputEl) setPttState(null); }, 4000);
 }
 
-document.addEventListener("keyup", (e) => {
-  if (pttState === "listening" && (e.code === "Space" || e.key === "Shift" || e.key === "Control" || e.key === "Meta")) {
-    e.preventDefault();
-    void stopPtt();
-  }
+function cancelPtt() {
+  if (pttState !== "listening") return;
+  clearPttCap();
+  const rec = pttRecorder;
+  pttRecorder = null;
+  try { if (rec) rec.cancel(); } catch {}
+  setPttState(null);
+}
+
+async function togglePtt() {
+  if (pttState === "listening") return stopPtt();
+  if (!pttState) return startPtt();
+}
+
+// From the global shortcut. If the ask box isn't up yet (booting, or a
+// reply is streaming) recording starts as soon as it is.
+async function cmdPtt() {
+  if (pttState) return togglePtt();
+  if (phase === "ask") return startPtt();
+  pttPending = true;
+  if (phase !== "starting") await cmdOpen({});
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelPtt();
 });
-window.addEventListener("blur", () => { void stopPtt(); });
 
 async function onAskKey(e) {
   if (ptt && ptt.isPttCombo(e)) {
     e.preventDefault();
-    if (!e.repeat) await startPtt();
+    if (!e.repeat) await togglePtt();
     return;
   }
   if (pttState === "transcribing") {
@@ -1138,8 +1176,12 @@ class Typewriter {
 }
 
 // ── public commands invoked from main process ──
-async function cmdOpen({ side } = {}) {
+async function cmdOpen({ side, ptt: withPtt } = {}) {
   if (side) setSide(side);
+  if (withPtt) {
+    if (pttState) return togglePtt();
+    pttPending = true;
+  }
   // If we were waiting / generating, dismiss it so the user can type.
   if (abortCtrl) {
     try { abortCtrl.abort(); } catch {}
@@ -1150,6 +1192,8 @@ async function cmdOpen({ side } = {}) {
 }
 
 async function cmdDismiss() {
+  pttPending = false;
+  cancelPtt();
   if (abortCtrl) {
     try { abortCtrl.abort(); } catch {}
     abortCtrl = null;
@@ -1194,6 +1238,7 @@ async function showToast(text) {
 if (window.minicpm) {
   if (window.minicpm.onOpen) window.minicpm.onOpen(cmdOpen);
   if (window.minicpm.onDismiss) window.minicpm.onDismiss(cmdDismiss);
+  if (window.minicpm.onPtt) window.minicpm.onPtt(cmdPtt);
   if (window.minicpm.onReset) window.minicpm.onReset(cmdReset);
   if (window.minicpm.onToggleThinking) window.minicpm.onToggleThinking(async () => {
     // When a persona LoRA is loaded, thinking-mode is broken (the model
