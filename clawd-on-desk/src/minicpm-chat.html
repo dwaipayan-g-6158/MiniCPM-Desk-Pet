@@ -60,6 +60,8 @@
   }
   .bubble.show { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
   .bubble.fading { opacity: 0; transform: translateY(2px) scale(0.99); }
+  #content { transition: opacity 140ms ease; }
+  #content.swap-out { opacity: 0; }
 
   /* Bubble tail (small triangle pointing toward the pet). Position adjusts
      based on which side of the pet we're rendered. */
@@ -152,7 +154,9 @@
   }
   .speak::-webkit-scrollbar { width: 5px; }
   .speak::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-  .speak.streaming::after {
+  .speak.streaming:empty::after,
+  .speak.streaming > :is(p, h1, h2, h3, pre):last-child::after,
+  .speak.streaming > :is(ul, ol):last-child > li:last-child::after {
     content: "▍"; color: var(--accent); margin-left: 2px;
     animation: blink 1s steps(1) infinite;
   }
