@@ -102,7 +102,8 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {
-        "LSUIElement": true
+        "LSUIElement": true,
+        "NSMicrophoneUsageDescription": "MiniCPM Desk Pet uses the microphone only while you hold the push-to-talk keys, to turn your speech into a chat message on this device."
       }
     },
     "win": {
