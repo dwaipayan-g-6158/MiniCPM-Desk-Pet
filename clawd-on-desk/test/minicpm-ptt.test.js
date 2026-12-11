@@ -3,7 +3,7 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
 
-const { downmixToMono, encodeWav, isPttCombo, transcribe } = require("../src/minicpm-ptt");
+const { createRecorder, downmixToMono, encodeWav, isPttCombo, transcribe } = require("../src/minicpm-ptt");
 
 describe("isPttCombo", () => {
   it("matches Ctrl+Shift+Space and Cmd+Shift+Space", () => {
@@ -89,5 +89,32 @@ describe("transcribe", () => {
       "/api/stt/prepare": [503, { status: "error", error: "whisper-server not found" }],
     }, []);
     await assert.rejects(transcribe("http://x", new ArrayBuffer(44), f), /whisper-server not found/);
+  });
+});
+
+describe("createRecorder", () => {
+  it("releases the mic when stopped before the permission prompt resolves", async () => {
+    let stopped = 0;
+    let grant;
+    const realNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: () => new Promise((resolve) => { grant = resolve; }),
+        },
+      },
+    });
+    try {
+      const rec = createRecorder();
+      const starting = rec.start();
+      assert.strictEqual(await rec.stop(), null);
+      grant({ getTracks: () => [{ stop: () => { stopped += 1; } }] });
+      await starting;
+      assert.strictEqual(stopped, 1);
+    } finally {
+      if (realNavigator) Object.defineProperty(globalThis, "navigator", realNavigator);
+      else delete globalThis.navigator;
+    }
   });
 });

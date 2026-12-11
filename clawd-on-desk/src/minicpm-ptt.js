@@ -87,11 +87,18 @@
     let recorder = null;
     let chunks = [];
     let startedAt = 0;
+    let closed = false;
 
     async function start() {
-      stream = await navigator.mediaDevices.getUserMedia({
+      const s = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
+      // stop()/cancel() may land while the permission prompt is still open.
+      if (closed) {
+        s.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
+      stream = s;
       chunks = [];
       recorder = new MediaRecorder(stream);
       recorder.addEventListener("dataavailable", (e) => { if (e.data && e.data.size) chunks.push(e.data); });
@@ -100,13 +107,17 @@
     }
 
     function release() {
+      closed = true;
       if (stream) stream.getTracks().forEach((tr) => tr.stop());
       stream = null;
       recorder = null;
     }
 
     async function stop() {
-      if (!recorder) return null;
+      if (!recorder) {
+        release();
+        return null;
+      }
       const rec = recorder;
       const done = new Promise((resolve) => rec.addEventListener("stop", resolve, { once: true }));
       rec.stop();

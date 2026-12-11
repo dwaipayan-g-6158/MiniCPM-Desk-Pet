@@ -326,6 +326,9 @@ const shortcutHandlers = {
   toggleChat: () => {
     if (_minicpmChat && typeof _minicpmChat.toggle === "function") _minicpmChat.toggle();
   },
+  pushToTalk: () => {
+    if (_minicpmChat && typeof _minicpmChat.pushToTalk === "function") _minicpmChat.pushToTalk();
+  },
   toggleThinking: () => {
     try {
       if (_minicpmChat && typeof _minicpmChat.isOpen === "function" && !_minicpmChat.isOpen()) {

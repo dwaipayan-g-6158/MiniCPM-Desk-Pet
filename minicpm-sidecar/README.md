@@ -132,7 +132,7 @@ gateway 对 Electron 暴露下列端点（保持与旧 bridge 完全兼容）：
 
 ### 按键说话（实验性）
 
-在聊天气泡输入框里按住 `Ctrl/⌘+Shift+Space` 说话，松开后转写文字会追加到输入框，按 Enter 发送。
+在任意应用里按一下 `Ctrl/⌘+Shift+Space`（全局快捷键，可在 设置 → 快捷键 中修改）会打开聊天气泡并开始录音，再按一次结束；转写文字会追加到输入框，按 Enter 发送。录音最长 60 秒，按 Esc 关闭气泡会丢弃录音。
 
 - 语音识别用 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 的 `whisper-server`，与 llama-server 一样只监听 127.0.0.1，音频不出本机。
 - whisper.cpp 不提供 macOS 二进制，mac/linux 用 `./scripts/build-whisper.sh` 从源码编译（需要 cmake），产物在 `bin/<os>-<arch>/whisper/`；`MINICPM_WITH_WHISPER=1 ./scripts/build-all.sh` 会一并编译。Windows 暂未接入，可把官方 release 里的 `whisper-server.exe` 放到 `bin/win-x64/whisper/`。

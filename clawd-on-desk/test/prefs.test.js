@@ -685,6 +685,7 @@ describe("prefs.validate", () => {
       permissionDeny: "CommandOrControl+Shift+N",
       toggleChat: "CommandOrControl+Shift+M",
       toggleThinking: "CommandOrControl+Shift+T",
+      pushToTalk: "CommandOrControl+Shift+Space",
     });
   });
 
@@ -700,6 +701,7 @@ describe("prefs.validate", () => {
       permissionDeny: "CommandOrControl+Shift+N",
       toggleChat: "CommandOrControl+Shift+M",
       toggleThinking: "CommandOrControl+Shift+T",
+      pushToTalk: "CommandOrControl+Shift+Space",
     });
   });
 
@@ -717,6 +719,7 @@ describe("prefs.validate", () => {
       permissionDeny: "CommandOrControl+Shift+N",
       toggleChat: "CommandOrControl+Shift+M",
       toggleThinking: "CommandOrControl+Shift+T",
+      pushToTalk: "CommandOrControl+Shift+Space",
     });
   });
 
@@ -734,6 +737,7 @@ describe("prefs.validate", () => {
       permissionDeny: "CommandOrControl+Shift+N",
       toggleChat: "CommandOrControl+Shift+M",
       toggleThinking: "CommandOrControl+Shift+T",
+      pushToTalk: "CommandOrControl+Shift+Space",
     });
   });
 
