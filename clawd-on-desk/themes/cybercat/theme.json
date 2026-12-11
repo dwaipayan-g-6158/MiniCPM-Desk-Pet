@@ -77,6 +77,28 @@
     }
   },
 
+  "transitions": {
+    "cybercat-annoying.gif": { "in": 0, "out": 240 },
+    "cybercat-building.gif": { "in": 0, "out": 240 },
+    "cybercat-carrying.gif": { "in": 0, "out": 240 },
+    "cybercat-conducting.gif": { "in": 0, "out": 240 },
+    "cybercat-dragging.gif": { "in": 0, "out": 240 },
+    "cybercat-error.gif": { "in": 0, "out": 240 },
+    "cybercat-happy.gif": { "in": 0, "out": 240 },
+    "cybercat-idle.gif": { "in": 0, "out": 240 },
+    "cybercat-juggling.gif": { "in": 0, "out": 240 },
+    "cybercat-mini-alert.gif": { "in": 0, "out": 240 },
+    "cybercat-mini-happy.gif": { "in": 0, "out": 240 },
+    "cybercat-mini-idle.gif": { "in": 0, "out": 240 },
+    "cybercat-mini-sleeping.gif": { "in": 0, "out": 240 },
+    "cybercat-mini-working.gif": { "in": 0, "out": 240 },
+    "cybercat-notification.gif": { "in": 0, "out": 240 },
+    "cybercat-sleeping.gif": { "in": 0, "out": 240 },
+    "cybercat-sweeping.gif": { "in": 0, "out": 240 },
+    "cybercat-thinking.gif": { "in": 0, "out": 240 },
+    "cybercat-working.gif": { "in": 0, "out": 240 }
+  },
+
   "objectScale": {
     "widthRatio": 0.55,
     "heightRatio": 0.55,
