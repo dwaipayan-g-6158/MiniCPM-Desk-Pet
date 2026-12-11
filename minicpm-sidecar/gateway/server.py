@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator, List, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -28,6 +28,7 @@ from .log_setup import get_logger
 from .think_filter import ThinkBlockFilter
 from .updater import DEFAULT_SOURCE as DEFAULT_UPDATE_SOURCE
 from .updater import ModelUpdater
+from .whisper_client import MAX_CLIP_BYTES, WhisperServer
 
 
 # ── Request / response shapes ────────────────────────────────────────────────
@@ -334,6 +335,7 @@ def build_app(
         finally:
             bridge.post("sleeping")
             try:
+                await whisper.stop()
                 await server.stop()
             finally:
                 bridge.close()
@@ -371,6 +373,13 @@ def build_app(
         return (extra_roots[0] if extra_roots else Path.cwd()) / "minicpm.gguf"
 
     updater = ModelUpdater(_get_active_model_path(), source=update_source)
+
+    # Push-to-talk speech-to-text. Lazy: the whisper model is downloaded
+    # and whisper-server spawned only on the first /api/stt/prepare.
+    whisper_root = Path(env_root) if env_root else (
+        Path(initial_model).expanduser().resolve().parent if initial_model else None
+    )
+    whisper = WhisperServer(model_root=whisper_root, threads=threads)
 
     # ─── Health / introspection ────────────────────────────────────────
 
@@ -699,6 +708,35 @@ def build_app(
             )
         return JSONResponse(await _blocking_chat(server, bridge, req, lora=lora_arr))
 
+    # ─── Push-to-talk (experimental) ───────────────────────────────────
+
+    @app.get("/api/stt/status")
+    def stt_status():
+        return whisper.info()
+
+    @app.post("/api/stt/prepare")
+    async def stt_prepare():
+        info = await whisper.prepare()
+        return JSONResponse(info, status_code=200 if info["status"] == "ready" else 503)
+
+    @app.post("/api/transcribe")
+    async def transcribe(request: Request):
+        wav = await request.body()
+        if not wav:
+            return JSONResponse({"error": "empty audio"}, status_code=400)
+        if len(wav) > MAX_CLIP_BYTES:
+            return JSONResponse({"error": "audio clip too long"}, status_code=413)
+        if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+            return JSONResponse({"error": "expected a WAV file"}, status_code=415)
+        language = request.query_params.get("language") or None
+        t0 = time.time()
+        try:
+            text = await whisper.transcribe(wav, language=language)
+        except Exception as exc:
+            log.warning("transcribe failed: %s", exc)
+            return JSONResponse({"error": str(exc)}, status_code=503)
+        return {"text": text, "elapsed_ms": int((time.time() - t0) * 1000)}
+
     @app.post("/api/state")
     def manual_state(payload: dict):
         state = str(payload.get("state") or "idle")
@@ -716,7 +754,8 @@ def build_app(
                 "/api/devices", "/api/set-device", "/api/onboarding",
                 "/api/update-check", "/api/update-apply",
                 "/api/adapters", "/api/load-adapter", "/api/classify",
-                "/api/state",
+                "/api/state", "/api/stt/status", "/api/stt/prepare",
+                "/api/transcribe",
             ],
         })
 

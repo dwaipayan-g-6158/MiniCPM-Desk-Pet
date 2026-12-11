@@ -125,8 +125,18 @@ gateway 对 Electron 暴露下列端点（保持与旧 bridge 完全兼容）：
 | `GET /api/adapters` | ok | 扫描 `<MINICPM_ADAPTER_DIR>/**/*.gguf`，返回 `{items, current, current_name, adapter_dir}` |
 | `POST /api/load-adapter` | ok | 切换全局激活 LoRA（`{path}`，`null` 卸载）；新文件会触发 llama-server 子进程重启 |
 | `POST /api/classify` | stub | v1 返回 501 |
+| `GET /api/stt/status`, `POST /api/stt/prepare` | experimental | 按键说话：首次使用时下载 whisper 模型并拉起 `whisper-server` |
+| `POST /api/transcribe` | experimental | 请求体为 16 kHz 单声道 WAV，返回 `{text, elapsed_ms}`；可选 `?language=` |
 
 字段细节参见 [`gateway/server.py`](gateway/server.py)。
+
+### 按键说话（实验性）
+
+在聊天气泡输入框里按住 `Ctrl/⌘+Shift+Space` 说话，松开后转写文字会追加到输入框，按 Enter 发送。
+
+- 语音识别用 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 的 `whisper-server`，与 llama-server 一样只监听 127.0.0.1，音频不出本机。
+- whisper.cpp 不提供 macOS 二进制，mac/linux 用 `./scripts/build-whisper.sh` 从源码编译（需要 cmake），产物在 `bin/<os>-<arch>/whisper/`；`MINICPM_WITH_WHISPER=1 ./scripts/build-all.sh` 会一并编译。Windows 暂未接入，可把官方 release 里的 `whisper-server.exe` 放到 `bin/win-x64/whisper/`。
+- 模型默认 `ggml-base-q5_1.bin`（约 57 MB，多语言），首次使用时下载到 `<MINICPM_MODEL_DIR>/whisper/`。可用 `MINICPM_WHISPER_MODEL`（完整路径）或 `MINICPM_WHISPER_MODEL_FILE`（如 `ggml-small-q5_1.bin`）覆盖；`MINICPM_WHISPER_SERVER` 可指定二进制。
 
 ### LoRA 适配器协议
 

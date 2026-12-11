@@ -10,6 +10,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "$HERE/fetch-llama-release.sh"
 "$HERE/build-gateway.sh"
 
+# Experimental push-to-talk: also build whisper-server when asked.
+if [[ "${MINICPM_WITH_WHISPER:-0}" == "1" ]]; then
+  "$HERE/build-whisper.sh"
+fi
+
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  TARGET="mac-arm64" ;;
   Darwin-x86_64) TARGET="mac-x64" ;;
