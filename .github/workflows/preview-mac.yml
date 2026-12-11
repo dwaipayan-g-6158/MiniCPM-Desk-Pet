@@ -3,6 +3,11 @@ name: Preview build (macOS arm64, unsigned)
 # Test build for unmerged branches. Pushing a preview/** branch builds an
 # Apple Silicon .dmg with the experimental whisper.cpp voice input. It is
 # ad-hoc signed only (no Developer ID, no notarization).
+#
+# GitHub's macOS arm64 runners are often out of capacity, so this cross-builds
+# arm64 on an Intel runner: llama-server is a prebuilt arm64 download,
+# whisper-server is cross-compiled, and the gateway is frozen by PyInstaller
+# from python.org's universal2 Python with arm64+x86_64 wheels fused together.
 
 on:
   push:
@@ -18,7 +23,7 @@ permissions:
 
 jobs:
   build-mac:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     name: mac-arm64
     steps:
       - uses: actions/checkout@v4
@@ -27,37 +32,95 @@ jobs:
         with:
           node-version: 20
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Fetch official llama.cpp release
+      - name: Fetch official llama.cpp release (arm64)
         working-directory: minicpm-sidecar
         env:
           TARGET_TRIPLE: mac-arm64
         run: bash ./scripts/fetch-llama-release.sh
 
-      - name: Build gateway
-        working-directory: minicpm-sidecar
-        run: ./scripts/build-gateway.sh
+      - name: Install universal2 Python 3.11
+        run: |
+          curl -fsSLo /tmp/py.pkg https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg
+          sudo installer -pkg /tmp/py.pkg -target /
+          PY=/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11
+          lipo -archs "$PY"
+          "$PY" -m venv "$RUNNER_TEMP/gw"
+          "$RUNNER_TEMP/gw/bin/pip" install -q --upgrade pip "pyinstaller>=6.0" "delocate>=0.11"
 
-      - name: Build whisper-server (voice input)
+      - name: Build gateway (arm64 via universal2 wheels)
         working-directory: minicpm-sidecar
-        run: ./scripts/build-whisper.sh
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/gw"
+          W="$RUNNER_TEMP/wheels"; mkdir -p "$W/arm" "$W/x86" "$W/final"
+          uv export --frozen --no-dev --no-hashes --no-emit-project > "$W/req.txt"
+          dl() { "$VENV/bin/pip" download -q -r "$W/req.txt" --only-binary=:all: \
+                   --platform "$1" --python-version 3.11 --implementation cp --abi cp311 --abi abi3 --abi none -d "$2"; }
+          dl macosx_14_0_arm64 "$W/arm"
+          dl macosx_14_0_x86_64 "$W/x86"
+          for whl in "$W"/arm/*.whl; do
+            base=$(basename "$whl")
+            case "$base" in
+              *-any.whl|*universal2*) cp "$whl" "$W/final/" ;;
+              *)
+                key=$(echo "$base" | cut -d- -f1-2)
+                x86=$(ls "$W"/x86/"$key"-*.whl | head -1)
+                if [[ "$x86" == *universal2* ]]; then
+                  cp "$x86" "$W/final/"
+                else
+                  echo "fuse $base + $(basename "$x86")"
+                  "$VENV/bin/delocate-merge" "$whl" "$x86" -w "$W/final"
+                fi
+                ;;
+            esac
+          done
+          for f in "$W"/final/*macosx_*_arm64.whl; do
+            [[ -e "$f" ]] || continue
+            mv "$f" "$(echo "$f" | sed -E 's/macosx_[0-9]+_[0-9]+_arm64/macosx_11_0_universal2/')"
+          done
+          ls "$W/final"
+          for f in "$W"/final/*.whl; do
+            for so in $(unzip -Z1 "$f" | grep -E '\.(so|dylib)$'); do
+              unzip -p "$f" "$so" > "$RUNNER_TEMP/chk.so"; echo "$so: $(lipo -archs "$RUNNER_TEMP/chk.so")"
+            done
+          done
+          "$VENV/bin/pip" install -q --no-deps --no-index "$W"/final/*.whl
+          sed -i '' 's/target_arch=None/target_arch="arm64"/' build/gateway.spec
+          ( cd build && "$VENV/bin/pyinstaller" gateway.spec --distpath dist --workpath build --clean --noconfirm )
+          mkdir -p bin/mac-arm64
+          cp -f build/dist/minicpm-sidecar bin/mac-arm64/
+          git checkout build/gateway.spec
 
-      - name: Verify sidecar binaries
+      - name: Build whisper-server (cross-compile arm64, Metal)
+        working-directory: minicpm-sidecar
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/whisper"
+          git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp "$T/src"
+          cmake -S "$T/src" -B "$T/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+          cmake --build "$T/build" --config Release --target whisper-server -j "$(sysctl -n hw.ncpu)"
+          mkdir -p bin/mac-arm64/whisper
+          cp "$(find "$T/build" -type f -name whisper-server -perm -u+x | head -1)" bin/mac-arm64/whisper/whisper-server
+          chmod +x bin/mac-arm64/whisper/whisper-server
+
+      - name: Verify sidecar binaries are arm64
         working-directory: minicpm-sidecar/bin/mac-arm64
         run: |
           ls -laR
-          chmod +x llama-server minicpm-sidecar whisper/whisper-server
-          ./llama-server --version
-          ./minicpm-sidecar --help >/dev/null
-          ./whisper/whisper-server --help >/dev/null
+          for f in llama-server minicpm-sidecar whisper/whisper-server; do
+            chmod +x "$f"
+            echo "$f: $(lipo -archs "$f")"
+            [[ "$(lipo -archs "$f")" == *arm64* ]]
+          done
+          otool -L whisper/whisper-server | grep -i metal
 
       - name: npm install
         working-directory: clawd-on-desk
