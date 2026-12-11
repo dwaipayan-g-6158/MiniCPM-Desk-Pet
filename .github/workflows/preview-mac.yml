@@ -41,7 +41,9 @@ jobs:
         working-directory: minicpm-sidecar
         env:
           TARGET_TRIPLE: mac-arm64
-        run: bash ./scripts/fetch-llama-release.sh
+        # The script ends with `llama-server --version`, which an Intel host
+        # cannot run; the arm64 check happens in "Verify sidecar binaries".
+        run: bash ./scripts/fetch-llama-release.sh || test -f bin/mac-arm64/llama-server
 
       - name: Install universal2 Python 3.11
         run: |
