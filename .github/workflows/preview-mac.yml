@@ -1,0 +1,90 @@
+name: Preview build (macOS arm64, unsigned)
+
+# Test build for unmerged branches. Pushing a preview/** branch builds an
+# Apple Silicon .dmg with the experimental whisper.cpp voice input. It is
+# ad-hoc signed only (no Developer ID, no notarization).
+
+on:
+  push:
+    branches: ["preview/**"]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  build-mac:
+    runs-on: macos-14
+    name: mac-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Fetch official llama.cpp release
+        working-directory: minicpm-sidecar
+        env:
+          TARGET_TRIPLE: mac-arm64
+        run: bash ./scripts/fetch-llama-release.sh
+
+      - name: Build gateway
+        working-directory: minicpm-sidecar
+        run: ./scripts/build-gateway.sh
+
+      - name: Build whisper-server (voice input)
+        working-directory: minicpm-sidecar
+        run: ./scripts/build-whisper.sh
+
+      - name: Verify sidecar binaries
+        working-directory: minicpm-sidecar/bin/mac-arm64
+        run: |
+          ls -laR
+          chmod +x llama-server minicpm-sidecar whisper/whisper-server
+          ./llama-server --version
+          ./minicpm-sidecar --help >/dev/null
+          ./whisper/whisper-server --help >/dev/null
+
+      - name: npm install
+        working-directory: clawd-on-desk
+        run: npm install --no-audit --no-fund
+
+      - name: Fetch LoRA adapters
+        working-directory: clawd-on-desk
+        run: node scripts/fetch-adapters.js
+
+      - name: electron-builder (dmg, ad-hoc signed)
+        working-directory: clawd-on-desk
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --mac --arm64 --publish never -c.mac.identity=-
+
+      - name: Check bundle
+        run: |
+          APP=$(find clawd-on-desk/dist/mac-arm64 -maxdepth 1 -name '*.app' | head -1)
+          echo "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -d --entitlements - "$APP" | grep -q audio-input
+          plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist"
+          find "$APP" -name whisper-server
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiniCPM-Desk-Pet-preview-mac-arm64
+          path: clawd-on-desk/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
