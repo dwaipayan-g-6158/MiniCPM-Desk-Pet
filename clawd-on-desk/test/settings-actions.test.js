@@ -1183,6 +1183,7 @@ describe("shortcut commands", () => {
           permissionDeny: () => {},
           toggleChat: () => {},
           toggleThinking: () => {},
+          pushToTalk: () => {},
         },
         getShortcutFailure: (actionId) => failures.get(actionId) || null,
         clearShortcutFailure: (actionId) => failures.delete(actionId),

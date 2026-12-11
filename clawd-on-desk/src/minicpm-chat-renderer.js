@@ -14,6 +14,7 @@
 // ── i18n bootstrap ──
 const minicpmI18n = (typeof globalThis !== "undefined" && globalThis.ClawdMinicpmI18n) || null;
 const chatContext = (typeof globalThis !== "undefined" && globalThis.ClawdMinicpmChatContext) || null;
+const ptt = (typeof globalThis !== "undefined" && globalThis.ClawdMinicpmPtt) || null;
 let currentLang = "en";
 const t = minicpmI18n ? minicpmI18n.makeTranslator(() => currentLang) : (k) => k;
 let RGX = minicpmI18n ? minicpmI18n.getCommandPatterns(currentLang) : {};
@@ -43,8 +44,9 @@ function refreshStaticUi() {
   }
   // If the user is currently in ask phase with the empty placeholder,
   // refresh it so a language change takes effect immediately.
-  if (inputEl) {
+  if (inputEl && !pttState) {
     inputEl.placeholder = t("chatAskPlaceholder");
+    inputEl.title = t("chatPttHint");
   }
 }
 
@@ -197,6 +199,7 @@ async function showAsk(lastReply) {
         '</div>' +
       '</div>';
     inputEl = document.getElementById("ask-input");
+    inputEl.title = t("chatPttHint");
     inputEl.addEventListener("input", () => autoresizeFixed(inputEl));
     inputEl.addEventListener("keydown", onAskKey);
     await measureAndShow();
@@ -220,6 +223,7 @@ async function showAsk(lastReply) {
     content.innerHTML =
       '<textarea id="ask-input" placeholder="' + placeholder + '" rows="1"></textarea>';
     inputEl = document.getElementById("ask-input");
+    inputEl.title = t("chatPttHint");
     inputEl.addEventListener("input", () => autoresize(inputEl));
     inputEl.addEventListener("keydown", onAskKey);
     await measureAndShow({ width: naturalAskWidth("") });
@@ -228,6 +232,10 @@ async function showAsk(lastReply) {
     try { await window.minicpm.focusWindow(); } catch {}
   }
   setTimeout(() => inputEl && inputEl.focus(), 30);
+  if (pttPending) {
+    pttPending = false;
+    void startPtt();
+  }
 }
 
 // In continuous-chat mode the bubble follows content size: empty = small,
@@ -247,7 +255,120 @@ function autoresize(ta) {
   scheduleLiveMeasure(naturalAskWidth(ta.value));
 }
 
+// ── push-to-talk (experimental) ──
+// Ctrl/⌘+Shift+Space toggles recording. It is also a global shortcut
+// (main process), which opens the bubble and starts listening from any app;
+// OS hotkeys don't report key-up, so it's press-to-start / press-to-finish
+// rather than hold-to-talk. The transcript is appended to the input so the
+// user can fix misheard words before pressing Enter.
+let pttState = null;   // null | "listening" | "transcribing"
+let pttRecorder = null;
+let pttCapTimer = null;
+let pttPending = false;  // start recording once the ask box is up
+const PTT_MAX_MS = 60_000;
+
+function clearPttCap() {
+  if (pttCapTimer) clearTimeout(pttCapTimer);
+  pttCapTimer = null;
+}
+
+function setPttState(next) {
+  pttState = next;
+  bubble.classList.toggle("ptt-listening", next === "listening");
+  bubble.classList.toggle("ptt-busy", next === "transcribing");
+  if (!inputEl) return;
+  inputEl.readOnly = next === "transcribing";
+  inputEl.placeholder = next === "listening" ? t("chatPttListening")
+    : next === "transcribing" ? t("chatPttTranscribing")
+    : t("chatAskPlaceholder");
+  // Re-measure so the pill is wide enough for the status placeholder.
+  inputEl.dispatchEvent(new Event("input"));
+}
+
+async function startPtt() {
+  if (!ptt || pttState || phase !== "ask" || !inputEl) return;
+  const rec = ptt.createRecorder();
+  pttRecorder = rec;
+  setPttState("listening");
+  pttCapTimer = setTimeout(() => { void stopPtt(); }, PTT_MAX_MS);
+  try {
+    await rec.start();
+  } catch (err) {
+    if (pttRecorder !== rec) return;
+    clearPttCap();
+    pttRecorder = null;
+    setPttState(null);
+    showPttError(t("chatPttMicError"), err);
+  }
+}
+
+async function stopPtt() {
+  if (pttState !== "listening" || !pttRecorder) return;
+  clearPttCap();
+  const rec = pttRecorder;
+  pttRecorder = null;
+  setPttState("transcribing");
+  let failure = null;
+  try {
+    const clip = await rec.stop();
+    const text = clip ? await ptt.transcribe(sidecarUrl || SIDECAR_URL, clip.wav) : "";
+    if (text && inputEl && phase === "ask") {
+      inputEl.value = inputEl.value ? inputEl.value.replace(/\s*$/, " ") + text : text;
+      inputEl.dispatchEvent(new Event("input"));
+    }
+  } catch (err) {
+    failure = err;
+  }
+  setPttState(null);
+  if (failure) showPttError(t("chatPttError"), failure);
+  if (inputEl) inputEl.focus();
+}
+
+function showPttError(prefix, err) {
+  console.warn("[ptt]", err);
+  if (!inputEl) return;
+  inputEl.placeholder = prefix + ": " + ((err && err.message) || String(err));
+  inputEl.dispatchEvent(new Event("input"));
+  setTimeout(() => { if (!pttState && inputEl) setPttState(null); }, 4000);
+}
+
+function cancelPtt() {
+  if (pttState !== "listening") return;
+  clearPttCap();
+  const rec = pttRecorder;
+  pttRecorder = null;
+  try { if (rec) rec.cancel(); } catch {}
+  setPttState(null);
+}
+
+async function togglePtt() {
+  if (pttState === "listening") return stopPtt();
+  if (!pttState) return startPtt();
+}
+
+// From the global shortcut. If the ask box isn't up yet (booting, or a
+// reply is streaming) recording starts as soon as it is.
+async function cmdPtt() {
+  if (pttState) return togglePtt();
+  if (phase === "ask") return startPtt();
+  pttPending = true;
+  if (phase !== "starting") await cmdOpen({});
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cancelPtt();
+});
+
 async function onAskKey(e) {
+  if (ptt && ptt.isPttCombo(e)) {
+    e.preventDefault();
+    if (!e.repeat) await togglePtt();
+    return;
+  }
+  if (pttState === "transcribing") {
+    e.preventDefault();
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     const text = inputEl.value.trim();
@@ -468,7 +589,7 @@ function cancelFrame(handle) {
 // expands with the typed text. Returns a value in pixels including all
 // horizontal padding/inset.
 function naturalAskWidth(text) {
-  const sample = text && text.length > 0 ? text : t("chatAskPlaceholder");
+  const sample = text && text.length > 0 ? text : ((inputEl && inputEl.placeholder) || t("chatAskPlaceholder"));
   widthMeasurer.style.font = window.getComputedStyle(content).font;
   widthMeasurer.textContent = sample;
   const textW = widthMeasurer.offsetWidth;
@@ -1114,8 +1235,12 @@ class Typewriter {
 }
 
 // ── public commands invoked from main process ──
-async function cmdOpen({ side } = {}) {
+async function cmdOpen({ side, ptt: withPtt } = {}) {
   if (side) setSide(side);
+  if (withPtt) {
+    if (pttState) return togglePtt();
+    pttPending = true;
+  }
   // If we were waiting / generating, dismiss it so the user can type.
   if (abortCtrl) {
     try { abortCtrl.abort(); } catch {}
@@ -1126,6 +1251,8 @@ async function cmdOpen({ side } = {}) {
 }
 
 async function cmdDismiss() {
+  pttPending = false;
+  cancelPtt();
   if (abortCtrl) {
     try { abortCtrl.abort(); } catch {}
     abortCtrl = null;
@@ -1170,6 +1297,7 @@ async function showToast(text) {
 if (window.minicpm) {
   if (window.minicpm.onOpen) window.minicpm.onOpen(cmdOpen);
   if (window.minicpm.onDismiss) window.minicpm.onDismiss(cmdDismiss);
+  if (window.minicpm.onPtt) window.minicpm.onPtt(cmdPtt);
   if (window.minicpm.onReset) window.minicpm.onReset(cmdReset);
   if (window.minicpm.onToggleThinking) window.minicpm.onToggleThinking(async () => {
     // When a persona LoRA is loaded, thinking-mode is broken (the model

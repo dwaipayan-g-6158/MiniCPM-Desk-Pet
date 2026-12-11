@@ -1747,7 +1747,7 @@ module.exports = function initMinicpmChat(ctx) {
     return bubble;
   }
 
-  async function open() {
+  async function open({ ptt = false } = {}) {
     ensureBubble();
     // Re-pick the side based on the current pet position each time we open.
     const pb = getPetBoundsSafe();
@@ -1761,7 +1761,7 @@ module.exports = function initMinicpmChat(ctx) {
     if (!bubble.isVisible()) bubble.show();
     bubble.focus();
     bubbleShown = true;
-    bubble.webContents.send("minicpm:cmd-open", { side: activeSide });
+    bubble.webContents.send("minicpm:cmd-open", { side: activeSide, ptt });
     // Fire a 1-token warmup so the model weights are paged back into RAM
     // by the time the user finishes typing. Throttled — repeated opens
     // within 30s don't re-warm (model is still hot).
@@ -1794,6 +1794,35 @@ module.exports = function initMinicpmChat(ctx) {
       return;
     }
     open();
+  }
+
+  // Global push-to-talk. OS hotkey APIs only report key-down, so this is a
+  // toggle: the first press opens the bubble and starts recording, the next
+  // press stops and transcribes. Some platforms repeat the hotkey while it
+  // is held; presses that arrive within PTT_REPEAT_GAP_MS of the previous
+  // one are treated as auto-repeat and ignored.
+  const PTT_REPEAT_GAP_MS = 400;
+  let lastPttPressAt = 0;
+  function pushToTalk() {
+    const now = Date.now();
+    const isRepeat = now - lastPttPressAt < PTT_REPEAT_GAP_MS;
+    lastPttPressAt = now;
+    if (isRepeat) return;
+    if (!bubble || bubble.isDestroyed() || bubble.webContents.isLoading()) {
+      // A fresh renderer opens itself on load and would drop an early IPC.
+      const fresh = ensureBubble();
+      fresh.webContents.once("did-finish-load", () => {
+        if (!fresh.isDestroyed()) fresh.webContents.send("minicpm:cmd-ptt");
+      });
+      void open();
+      return;
+    }
+    if (!bubble.isVisible()) {
+      void open({ ptt: true });
+      return;
+    }
+    bubble.focus();
+    bubble.webContents.send("minicpm:cmd-ptt");
   }
 
   function dismiss() {
@@ -3004,6 +3033,7 @@ module.exports = function initMinicpmChat(ctx) {
   return {
     open,
     toggle,
+    pushToTalk,
     dismiss,
     toggleThinking,
     warmup,
