@@ -1,4 +1,4 @@
-name: Preview build (macOS arm64, unsigned)
+name: Preview build (macOS arm64 + Windows x64, unsigned)
 
 # Test build for unmerged branches. Pushing a preview/** branch builds an
 # Apple Silicon .dmg with the experimental whisper.cpp voice input. It is
@@ -151,5 +151,86 @@ jobs:
         with:
           name: MiniCPM-Desk-Pet-preview-mac-arm64
           path: clawd-on-desk/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    runs-on: windows-2022
+    name: windows-x64
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        run: |
+          irm https://astral.sh/uv/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
+
+      - name: Fetch official llama.cpp release
+        working-directory: minicpm-sidecar
+        run: |
+          .\scripts\fetch-llama-release.ps1 -Backend cpu -Target win-x64
+          .\scripts\fetch-llama-release.ps1 -Backend vulkan -Target win-x64
+
+      - name: Build gateway
+        working-directory: minicpm-sidecar
+        run: .\scripts\build-gateway.ps1 -Target win-x64
+
+      - name: Build whisper-server (voice input)
+        working-directory: minicpm-sidecar
+        run: |
+          $T = "$env:RUNNER_TEMP\whisper"
+          git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp "$T\src"
+          cmake -S "$T\src" -B "$T\build" -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF `
+            -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_SDL2=OFF -DGGML_NATIVE=OFF
+          if ($LASTEXITCODE) { throw "cmake configure failed" }
+          cmake --build "$T\build" --config Release --target whisper-server -j $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE) { throw "cmake build failed" }
+          $exe = Get-ChildItem -Recurse "$T\build" -Filter whisper-server.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force bin\win-x64\whisper | Out-Null
+          Copy-Item $exe.FullName bin\win-x64\whisper\whisper-server.exe
+
+      - name: Verify sidecar binaries
+        working-directory: minicpm-sidecar
+        run: |
+          Get-ChildItem -Recurse bin\win-x64 | Select-Object FullName,Length
+          .\bin\win-x64\llama-server.exe --version
+          .\bin\win-x64\minicpm-sidecar.exe --help | Out-Null
+          .\bin\win-x64\whisper\whisper-server.exe --help | Out-Null
+          if ($LASTEXITCODE) { throw "whisper-server --help failed" }
+
+      - name: npm install
+        working-directory: clawd-on-desk
+        shell: cmd
+        run: npm install --no-audit --no-fund
+
+      - name: Fetch LoRA adapters
+        working-directory: clawd-on-desk
+        run: node scripts/fetch-adapters.js
+
+      - name: electron-builder (nsis, x64)
+        working-directory: clawd-on-desk
+        shell: cmd
+        run: npx electron-builder --win nsis:x64 --publish never
+
+      - name: Check installer
+        run: |
+          Get-ChildItem clawd-on-desk\dist\*.exe | Select-Object Name,Length
+          if (-not (Test-Path "clawd-on-desk\dist\win-unpacked\resources\sidecar-bin\whisper\whisper-server.exe")) { throw "whisper-server not bundled" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiniCPM-Desk-Pet-preview-windows-x64
+          path: clawd-on-desk/dist/*-x64.exe
           if-no-files-found: error
           retention-days: 14
