@@ -1,0 +1,39 @@
+name: Publish Windows preview pre-release
+
+# Pushing a preview-win-* tag publishes the Windows installer from preview
+# build run 48888136652 as a pre-release with a direct download.
+
+on:
+  push:
+    tags: ["preview-win-*"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download installer from the latest preview build
+        run: |
+          RUN=48888136652
+          echo "preview run: $RUN"
+          gh run download "$RUN" --repo "$REPO" -n MiniCPM-Desk-Pet-preview-windows-x64 -D out
+          ls -la out
+      - name: Create pre-release
+        run: |
+          cat > notes.md <<'NOTES'
+          Test build for Windows (64-bit) with four unmerged changes: smoother chat bubble, Cyber Cat fades, push-to-talk voice input, and the global Ctrl+Shift+Space shortcut.
+
+          Not for general use. The installer is unsigned: when SmartScreen warns, click **More info → Run anyway**. The first voice use downloads a ~57 MB speech model.
+
+          Built from `preview/mac-build`.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" out/*.exe --repo "$REPO" --verify-tag --prerelease --latest=false \
+            --title "Windows test build (preview, unsigned)" --notes-file notes.md
