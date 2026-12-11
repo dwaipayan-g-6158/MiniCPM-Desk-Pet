@@ -91,7 +91,10 @@ function clearFade() {
   if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
 }
 
+let lastBubbleSize = null;
+
 async function setBubbleSize(width, height) {
+  lastBubbleSize = { width, height };
   // shell has 7px inset on each side (just enough for the tail to poke out)
   if (window.minicpm && window.minicpm.resize) {
     await window.minicpm.resize(width + 14, height + 14);
@@ -234,15 +237,14 @@ async function showAsk(lastReply) {
 function autoresizeFixed(ta) {
   ta.style.height = "auto";
   ta.style.height = Math.min(ta.scrollHeight, 200) + "px";
-  measureAndShow({ animate: false });
+  scheduleLiveMeasure();
 }
 
 function autoresize(ta) {
   ta.style.height = "auto";
   ta.style.height = Math.min(ta.scrollHeight, 96) + "px";
   // Bubble width grows with text — empty = ~100px, full multi-line = 320px max.
-  const w = naturalAskWidth(ta.value);
-  measureAndShow({ animate: false, width: w });
+  scheduleLiveMeasure(naturalAskWidth(ta.value));
 }
 
 async function onAskKey(e) {
@@ -287,26 +289,19 @@ async function showThink() {
 async function showSpeak() {
   phase = "speak";
   await clearChatAnchor();
-  content.innerHTML = `<div class="speak streaming" id="speak"></div>`;
+  content.innerHTML = `<div class="speak streaming rendered" id="speak"></div>`;
   await measureAndShow({ width: 300 });
 }
 
-// Animate the bubble fading out, briefly drop the window, then fade it back
-// in with new content. Used when the model finishes thinking and starts
-// speaking — gives a "thought, then said it" cadence.
-async function fadeOutAndHide(ms = 220) {
-  return new Promise((resolve) => {
-    clearFade();
-    bubble.classList.add("fading");
-    bubble.classList.remove("show");
-    setTimeout(async () => {
-      bubble.classList.remove("fading");
-      if (window.minicpm && window.minicpm.hideWindow) {
-        try { await window.minicpm.hideWindow(); } catch {}
-      }
-      resolve();
-    }, ms);
-  });
+// Fade the bubble's content out, swap it, and fade it back in while the
+// window stays put. Used when the model finishes thinking and starts
+// speaking — keeps the "thought, then said it" cadence without hiding and
+// re-showing the native window.
+async function crossfadeContent(swap, ms = 140) {
+  content.classList.add("swap-out");
+  await new Promise((r) => setTimeout(r, ms));
+  await swap();
+  content.classList.remove("swap-out");
 }
 
 // ── helpers ──
@@ -407,16 +402,65 @@ const widthMeasurer = (() => {
   return s;
 })();
 
-async function measureAndShow({ animate = true, width = null } = {}) {
+function measureBubble(width = null) {
   const padY = 14;
   bubble.style.height = "auto";
   const cw = width !== null
     ? width
     : Math.max(220, bubble.offsetWidth || 280);
   const ch = Math.max(28, content.offsetHeight + padY);
-  await setBubbleSize(cw, ch);
+  return { width: cw, height: ch };
+}
+
+async function measureAndShow({ animate = true, width = null } = {}) {
+  const size = measureBubble(width);
+  await setBubbleSize(size.width, size.height);
   if (animate) showBubble();
   else bubble.classList.add("show");
+}
+
+// High-frequency resize path for typing and streaming. Resizing a
+// transparent native window is expensive, so calls are coalesced to one
+// per animation frame, skipped when the size is unchanged, and never
+// overlap: a request made while an IPC resize is in flight runs once
+// after it settles, with the latest size.
+const liveMeasure = { frame: null, inFlight: false, again: false, width: null };
+
+function scheduleLiveMeasure(width = null) {
+  liveMeasure.width = width;
+  if (liveMeasure.frame || liveMeasure.inFlight) {
+    liveMeasure.again = true;
+    return;
+  }
+  liveMeasure.frame = nextFrame(runLiveMeasure);
+}
+
+async function runLiveMeasure() {
+  liveMeasure.frame = null;
+  liveMeasure.again = false;
+  const size = measureBubble(liveMeasure.width);
+  bubble.classList.add("show");
+  if (lastBubbleSize && lastBubbleSize.width === size.width && lastBubbleSize.height === size.height) return;
+  liveMeasure.inFlight = true;
+  try {
+    await setBubbleSize(size.width, size.height);
+  } finally {
+    liveMeasure.inFlight = false;
+  }
+  if (liveMeasure.again) scheduleLiveMeasure(liveMeasure.width);
+}
+
+// requestAnimationFrame stops in a hidden window, and the bubble window is
+// hidden while the model warms up, so fall back to a timer there.
+function nextFrame(cb) {
+  if (document.hidden) return { timer: setTimeout(() => cb(performance.now()), 50) };
+  return { raf: requestAnimationFrame(cb) };
+}
+
+function cancelFrame(handle) {
+  if (!handle) return;
+  if (handle.timer) clearTimeout(handle.timer);
+  else cancelAnimationFrame(handle.raf);
 }
 
 // Compute the natural width an input + content needs at the current font.
@@ -853,10 +897,8 @@ async function submit(text) {
   let sawReply = false;
   let typer = null;
 
-  // Re-measure + auto-scroll the active streaming pane on every painted char.
   function onTick() {
-    measureAndShow({ animate: false });
-    if (typer && typer.target) typer.target.scrollTop = typer.target.scrollHeight;
+    scheduleLiveMeasure();
   }
 
   // Pull persisted generation params from main proc on every submit so
@@ -939,12 +981,17 @@ async function submit(text) {
             sawReply = true;
             if (typer) await typer.drain();
             if (sawThink && phase === "think-stream") {
-              await fadeOutAndHide(220);
-              await new Promise((r) => setTimeout(r, 100));
+              await crossfadeContent(showSpeak);
+            } else {
+              await showSpeak();
             }
-            await showSpeak();
             speakEl = document.getElementById("speak");
-            typer = new Typewriter(speakEl, { onChange: onTick });
+            // Render Markdown as it streams so the reply doesn't reflow
+            // when the stream completes.
+            typer = new Typewriter(speakEl, {
+              onChange: onTick,
+              render: (el, text) => { el.innerHTML = renderMarkdown(text); },
+            });
           }
           replyAcc += obj.content;
           typer.feed(obj.content);
@@ -956,15 +1003,7 @@ async function submit(text) {
 
     if (typer) await typer.drain();
     history.push({ role: "assistant", content: replyAcc });
-    if (speakEl) {
-      speakEl.classList.remove("streaming");
-      // Swap the plain typewriter text for a markdown-rendered version
-      // once the stream completes — keeps the streaming reveal smooth
-      // (no HTML thrash per chunk) while still presenting bold/italics/
-      // headings/lists/code in their final form.
-      speakEl.classList.add("rendered");
-      speakEl.innerHTML = renderMarkdown(replyAcc);
-    }
+    if (speakEl) speakEl.classList.remove("streaming");
 
     // ── New: keep the bubble alive for follow-up turns. After a tiny
     // dwell so the streaming animation settles, swap the speak content
@@ -997,59 +1036,79 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
 // ── Typewriter: paint chars at a steady, focused pace ────────────────────
 // The model can produce tokens in bursty chunks (a Chinese word at a time).
-// The typewriter buffers them and reveals chars one-by-one at ~16ms/char,
-// catching up faster when the backlog grows so we never fall too far behind.
+// The typewriter buffers them and reveals them on animation frames at a
+// time-based rate: ~60 chars/s nominal, speeding up smoothly as the backlog
+// grows so we never fall too far behind. Fractional progress carries over
+// between frames, so the reveal speed doesn't depend on the display's
+// refresh rate.
 class Typewriter {
-  constructor(target, { tickMs = 16, onChange = () => {} } = {}) {
+  constructor(target, { onChange = () => {}, render = null } = {}) {
     this.target = target;
-    this.tickMs = tickMs;
-    this.buf = "";
-    this.timer = null;
     this.onChange = onChange;
+    this.render = render;
+    this.text = "";
+    this.buf = "";
+    this.frame = null;
+    this.lastTs = 0;
+    this.carry = 0;
     this._doneResolvers = [];
   }
   feed(text) {
     if (!text) return;
     this.buf += text;
-    if (!this.timer) this._start();
+    if (!this.frame) this._schedule();
   }
-  _start() {
-    this.timer = setInterval(() => {
-      if (!this.buf.length) {
-        clearInterval(this.timer);
-        this.timer = null;
-        const rs = this._doneResolvers.slice();
-        this._doneResolvers.length = 0;
-        rs.forEach((r) => r());
-        return;
-      }
-      // Adaptive: catch up faster when backlog grows. ~60 char/s nominal,
-      // up to ~250 char/s when buffer is huge. Feels like an attentive
-      // typist rather than a print queue.
-      const n = this.buf.length > 120 ? 4
-              : this.buf.length > 40  ? 2
-              : 1;
-      const chunk = this.buf.slice(0, n);
+  _schedule() {
+    this.frame = nextFrame((ts) => this._step(ts));
+  }
+  _step(ts) {
+    this.frame = null;
+    if (!this.buf.length) {
+      this.lastTs = 0;
+      this.carry = 0;
+      const rs = this._doneResolvers.slice();
+      this._doneResolvers.length = 0;
+      rs.forEach((r) => r());
+      return;
+    }
+    const dt = this.lastTs ? Math.min(100, ts - this.lastTs) : 16;
+    this.lastTs = ts;
+    const charsPerSec = Math.min(600, 60 + this.buf.length * 2.5);
+    this.carry += (dt * charsPerSec) / 1000;
+    const n = Math.min(this.buf.length, Math.floor(this.carry));
+    if (n > 0) {
+      this.carry -= n;
+      this.text += this.buf.slice(0, n);
       this.buf = this.buf.slice(n);
-      this.target.textContent += chunk;
-      this.onChange();
-    }, this.tickMs);
+      this._paint();
+    }
+    this._schedule();
+  }
+  _paint() {
+    const el = this.target;
+    const stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+    if (this.render) this.render(el, this.text);
+    else el.textContent = this.text;
+    if (stickToBottom) el.scrollTop = el.scrollHeight;
+    this.onChange();
   }
   // Wait for the buffer to fully drain (used before transitioning think→speak).
   drain() {
     return new Promise((resolve) => {
-      if (!this.buf.length && !this.timer) { resolve(); return; }
+      if (!this.buf.length && !this.frame) { resolve(); return; }
       this._doneResolvers.push(resolve);
     });
   }
   stop() {
-    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    cancelFrame(this.frame);
+    this.frame = null;
     this.buf = "";
     this._doneResolvers = [];
   }
   reset(target) {
     this.stop();
     if (target) this.target = target;
+    this.text = "";
     this.target.textContent = "";
   }
 }
